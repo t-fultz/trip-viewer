@@ -57,6 +57,7 @@ Back on the phone, tap ⟳.
 - Once you leave a stop (or pass it, or mark it skipped) it folds into a **✓ Completed** box at the top of the day,
   closed by default - tap it to see times or fix one with **Edit**.
 - No signal? Check-ins are kept on the phone and sent when it's back online.
+- **Weather** (next to List and Map): each stop at the time you'll be there, for stops in the next 7 days - temperature, precipitation, snow, wind, plus National Weather Service warnings. The phone gets it straight from Open-Meteo and weather.gov; the last forecast stays on the phone for dead zones.
 - **Navigate in Maps** opens Apple Maps with driving directions. The **Map** tab shows the day's route and pins
   (✓ = done); **Where am I** shows your position.
 - On the computer, the **Actual** tab shows planned vs actual for every stop, and the Overview gets an Actual column.

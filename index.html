@@ -120,6 +120,28 @@
   .donebox .ed { font-size: 13px; color: var(--sel); background: none; border: 1px solid var(--line); border-radius: 7px; padding: 5px 10px; flex: none; }
   .arcbox { margin-top: 6px; } .arcbox > summary { padding: 10px 4px; color: var(--muted); font-weight: 600; font-size: 14.5px; cursor: pointer; }
   .arcbox .card.trip { opacity: .8; }
+  /* weather */
+  .wxc { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+  .wxc.haz { border-left: 4px solid #dd6b20; }
+  .wxc.dim { color: var(--muted); padding: 8px 12px; }
+  .wxc .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .wxc .nm { font-weight: 600; } .wxc .tm { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .wxc .now { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .wxc .sym { font-size: 30px; line-height: 1; } .wxc .tp { font-size: 24px; font-weight: 700; }
+  .wxc .cond { font-size: 14px; } .wxc .cond .muted { font-size: 12.5px; }
+  .wxc .nums { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .wxc .nums b { color: var(--ink); font-weight: 600; }
+  .wxc .ov { font-size: 12.5px; color: var(--muted); margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 6px; }
+  .hz { display: inline-block; font-size: 12px; border-radius: 5px; padding: 1px 6px; margin: 4px 4px 0 0; background: var(--chip); }
+  .wxal { margin-top: 6px; border-radius: 8px; background: rgba(197,48,48,.12); }
+  .wxal summary { padding: 6px 9px; font-weight: 600; font-size: 13.5px; color: #c53030; list-style: none; }
+  @media (prefers-color-scheme: dark) { .wxal summary { color: #fc8181; } }
+  .wxal summary::-webkit-details-marker { display: none; }
+  .wxal div { padding: 0 9px 9px; font-size: 13px; white-space: pre-wrap; line-height: 1.45; }
+  .wxwatch { background: rgba(221,107,32,.14); border-radius: 10px; padding: 9px 12px; margin-bottom: 8px; font-size: 13.5px; line-height: 1.5; }
+  .wxok { background: rgba(47,133,90,.14); border-radius: 10px; padding: 9px 12px; margin-bottom: 8px; font-size: 13.5px; }
+  .wxbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12.5px; color: var(--muted); }
+  .wxbar .btn { margin-left: auto; }
   .pend { font-size: 12.5px; text-align: center; color: var(--amber); margin: 6px 0; }
   /* list / map switch */
   .seg { display: flex; background: var(--chip); border-radius: 9px; padding: 3px; gap: 3px; margin-bottom: 10px; }
@@ -543,9 +565,16 @@ function renderTrip() {
   const recs = liveRecs(prog(S.uid));
   const tt = it.totals || {}, start = it.trip.start_date, td = todayISO();
   let h = S.error ? `<div class="err">${esc(S.error)}</div>` : '';
-  h += `<div class="seg"><button data-mode="list" class="${S.mode !== 'map' ? 'on' : ''}">List</button><button data-mode="map" class="${S.mode === 'map' ? 'on' : ''}">Map</button></div>`;
+  h += `<div class="seg"><button data-mode="list" class="${S.mode !== 'map' && S.mode !== 'wx' ? 'on' : ''}">List</button><button data-mode="map" class="${S.mode === 'map' ? 'on' : ''}">Map</button><button data-mode="wx" class="${S.mode === 'wx' ? 'on' : ''}">Weather</button></div>`;
   h += `<div class="daybar"><button data-d="all" class="${S.day === 'all' ? 'on' : ''}">All days</button>` +
     it.days.map(d => `<button data-d="${d.day}" class="${String(S.day) === String(d.day) ? 'on' : ''}${dayISO(start, d.day) === td ? ' today' : ''}">Day ${d.day}${start ? ' · ' + esc(d.date.split(' ')[1] || '') : ''}</button>`).join('') + '</div>';
+  if (S.mode === 'wx') {
+    h += `<div id="wx"><div class="center muted">Getting forecasts…</div></div>`;
+    $('#main').innerHTML = h;
+    bindTripBar();
+    renderWx(it, false);
+    return;
+  }
   if (S.mode === 'map') {
     h += `<div id="map"></div><div class="mapbar"><button class="btn" id="mLoc">◎ Where am I</button><span class="tiny muted" id="mInfo"></span></div><div id="pend" class="pend"></div>`;
     $('#main').innerHTML = h;
@@ -639,6 +668,142 @@ function bindTripBar() {
   document.querySelectorAll('.daybar [data-d]').forEach(b => b.onclick = () => { S.day = b.dataset.d === 'all' ? 'all' : +b.dataset.d; render(); scrollTo(0, 0); });
   document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { S.mode = b.dataset.mode; store.set('mode', S.mode); render(); });
   const on = document.querySelector('.daybar .on'); if (on) on.scrollIntoView({ inline: 'center', block: 'nearest' });
+}
+
+
+// ------------------------------------------------------------------ weather (straight from Open-Meteo + the National Weather Service)
+// Same rules as the Weather tab on the computer: each stop at the time you'll be there, stops within 7 days.
+const WX_DAYS = 7, WX_TTL = 45 * 60e3, WXA_TTL = 15 * 60e3;
+const WX_VARS = ['temperature_2m', 'apparent_temperature', 'precipitation_probability', 'precipitation', 'snowfall', 'weather_code', 'wind_speed_10m', 'wind_gusts_10m'];
+const WMO = { 0: ['Clear', '☀'], 1: ['Mostly clear', '🌤'], 2: ['Partly cloudy', '⛅'], 3: ['Cloudy', '☁'], 45: ['Fog', '🌫'], 48: ['Freezing fog', '🌫'],
+  51: ['Light drizzle', '🌦'], 53: ['Drizzle', '🌦'], 55: ['Heavy drizzle', '🌧'], 56: ['Freezing drizzle', '🧊'], 57: ['Heavy freezing drizzle', '🧊'],
+  61: ['Light rain', '🌦'], 63: ['Rain', '🌧'], 65: ['Heavy rain', '🌧'], 66: ['Freezing rain', '🧊'], 67: ['Heavy freezing rain', '🧊'],
+  71: ['Light snow', '🌨'], 73: ['Snow', '🌨'], 75: ['Heavy snow', '❄'], 77: ['Snow grains', '🌨'], 80: ['Rain showers', '🌦'], 81: ['Rain showers', '🌧'],
+  82: ['Violent rain showers', '🌧'], 85: ['Snow showers', '🌨'], 86: ['Heavy snow showers', '❄'], 95: ['Thunderstorms', '⛈'], 96: ['Thunderstorms, hail', '⛈'], 99: ['Severe thunderstorms, hail', '⛈'] };
+const HZ = { snow: '❄ Snow', ice: '🧊 Ice risk', wind: '💨 Strong gusts', storms: '⛈ Storms', fog: '🌫 Fog' };
+const wxKey = (lat, lon) => `${lat.toFixed(2)},${lon.toFixed(2)}`;
+async function wxForecasts(keys, force) {
+  const out = {}, stale = [];
+  keys.forEach(k => { const c = store.get('wx.' + k, null); if (c) out[k] = c.h; if (force || !c || Date.now() - c.t > WX_TTL) stale.push(k); });
+  let err = '';
+  for (let i = 0; i < stale.length; i += 50) {
+    const chunk = stale.slice(i, i + 50);
+    const q = new URLSearchParams({ latitude: chunk.map(k => k.split(',')[0]).join(','), longitude: chunk.map(k => k.split(',')[1]).join(','),
+      hourly: WX_VARS.join(','), temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch', timezone: 'GMT', forecast_days: String(WX_DAYS + 1) });
+    try {
+      const r = await fetch('https://api.open-meteo.com/v1/forecast?' + q.toString());
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      let d = await r.json(); if (!Array.isArray(d)) d = [d];
+      chunk.forEach((k, j) => { const hh = (d[j] || {}).hourly; if (hh) { out[k] = hh; store.set('wx.' + k, { t: Date.now(), h: hh }); } });
+    } catch (e) { err = e.message || 'no connection'; }
+  }
+  return { fc: out, err };
+}
+async function wxAlerts(keys, force) {
+  const out = {};
+  await Promise.all(keys.map(async k => {
+    const c = store.get('wxa.' + k, null); if (c) out[k] = c.a;
+    if (!force && c && Date.now() - c.t < WXA_TTL) return;
+    try {
+      const r = await fetch('https://api.weather.gov/alerts/active?point=' + k, { headers: { Accept: 'application/geo+json' } });
+      if (!r.ok) return;
+      const d = await r.json();
+      out[k] = (d.features || []).map(f => { const p = f.properties || {}; return { event: p.event, headline: p.headline, severity: p.severity, onset: p.onset || p.effective, ends: p.ends || p.expires, description: p.description, instruction: p.instruction }; });
+      store.set('wxa.' + k, { t: Date.now(), a: out[k] });
+    } catch (e) { /* alerts are a bonus; the forecast still shows */ }
+  }));
+  return out;
+}
+function wxAt(hh, when) {
+  const times = hh.time || []; if (!times.length) return null;
+  const i = Math.floor((when - Date.parse(times[0] + 'Z')) / 3600e3);
+  if (i < 0 || i >= times.length || hh.temperature_2m[i] == null) return null;
+  const v = {}; WX_VARS.forEach(k => { v[k] = (hh[k] || [])[i]; });
+  const w = WMO[v.weather_code] || ['', '']; v.text = w[0]; v.sym = w[1];
+  return v;
+}
+function wxHaz(v) {
+  if (!v) return [];
+  const out = [];
+  if ((v.snowfall || 0) >= 0.1 || [71, 73, 75, 77, 85, 86].includes(v.weather_code)) out.push('snow');
+  if ([56, 57, 66, 67].includes(v.weather_code) || ((v.temperature_2m ?? 99) <= 33 && (v.precipitation_probability || 0) >= 40 && (v.precipitation || 0) > 0 && !out.includes('snow'))) out.push('ice');
+  if ((v.wind_gusts_10m || 0) >= 40) out.push('wind');
+  if ([95, 96, 99].includes(v.weather_code)) out.push('storms');
+  if ([45, 48].includes(v.weather_code)) out.push('fog');
+  return out;
+}
+let wxBusy = false;
+async function renderWx(it, force) {
+  const box = document.getElementById('wx'); if (!box || wxBusy) return;
+  wxBusy = true;
+  const now = Date.now(), horizon = now + WX_DAYS * 86400e3;
+  const showDay = d => S.day === 'all' || String(S.day) === String(d);
+  const rows = it.stops.filter(s => s.lat != null && !s.no_route && (s.arrive_iso || s.leave_iso)).map(s => {
+    const t = Date.parse(s.arrive_iso || s.leave_iso), morning = s.next_iso ? Date.parse(s.next_iso) : null;
+    return { s, t, morning, end: morning || (s.leave_iso ? Date.parse(s.leave_iso) : t), k: wxKey(s.lat, s.lon) };
+  });
+  const need = rows.filter(r => r.end >= now - 3600e3 && r.t <= horizon);
+  const keys = [...new Set(need.map(r => r.k))];
+  const [{ fc, err }, al] = keys.length ? await Promise.all([wxForecasts(keys, force), wxAlerts(keys, force)]) : [{ fc: {}, err: '' }, {}];
+  wxBusy = false;
+  if (!document.getElementById('wx')) return;
+  const deg = v => v == null ? '–' : Math.round(v) + '°';
+  const inch = v => v ? (v < 0.1 ? '<0.1"' : v.toFixed(1) + '"') : '0"';
+  const fromD = ms => new Date(ms).toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' });
+  const when = x => x ? new Date(x).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+  const items = rows.filter(r => showDay(r.s.day)).map(r => {
+    const x = { ...r, status: 'ok', alerts: [], haz: [] };
+    if (r.end < now - 3600e3) x.status = 'past';
+    else if (r.t > horizon) x.status = 'later';
+    else if (!fc[r.k]) x.status = 'none';
+    else {
+      x.wx = wxAt(fc[r.k], Math.max(r.t, now)); x.haz = wxHaz(x.wx);
+      if (r.morning) {
+        let low = null; for (let m = r.t; m <= r.morning; m += 3600e3) { const v = wxAt(fc[r.k], m); if (v && (low == null || v.temperature_2m < low)) low = v.temperature_2m; }
+        x.low = low;
+        if (r.morning <= horizon) { x.mor = wxAt(fc[r.k], r.morning); x.haz = [...new Set(x.haz.concat(wxHaz(x.mor)))]; }
+        let sn = 0; for (let m = r.t; m <= r.morning; m += 3600e3) sn += (wxAt(fc[r.k], m) || {}).snowfall || 0; x.snow = sn;
+      }
+      const a0 = r.t - 3600e3, a1 = r.end + 3600e3;
+      x.alerts = (al[r.k] || []).filter(a => !(a.onset && Date.parse(a.onset) > a1) && !(a.ends && Date.parse(a.ends) < a0));
+    }
+    return x;
+  });
+  const stamps = keys.map(k => (store.get('wx.' + k, null) || {}).t).filter(Boolean);
+  let h = `<div class="wxbar"><span>${stamps.length ? 'Forecast from ' + new Date(Math.min(...stamps)).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''}</span><button class="btn" id="wxRef">↻ Refresh</button></div>`;
+  if (err) h += `<div class="err">${Object.keys(fc).length ? 'No connection - showing the last forecast saved on this phone.' : "Couldn't get forecasts (" + esc(err) + ')'}</div>`;
+  const flags = [], seen = new Set();          // one line per stop: "Maverik, Day 5 - Winter Storm Warning, Snow"
+  items.forEach(x => {
+    const what = [...new Set(x.alerts.map(a => `<b>${esc(a.event)}</b>`).concat(x.haz.filter(z => z !== 'fog').map(z => HZ[z].replace(/^\S+ /, ''))))];
+    const key = x.s.name + '|' + x.s.day;
+    if (what.length && !seen.has(key)) { seen.add(key); flags.push(`${esc(x.s.name)}, Day ${x.s.day} - ${what.join(', ')}`); }
+  });
+  if (flags.length) h += `<div class="wxwatch"><b>Watch for:</b><br>${flags.slice(0, 8).join('<br>')}${flags.length > 8 ? `<br>…and ${flags.length - 8} more` : ''}</div>`;
+  else if (items.some(x => x.status === 'ok' && x.wx)) h += `<div class="wxok">No weather alerts or hazards in the forecast${S.day === 'all' ? '' : ' for this day'}.</div>`;
+  if (items.length && items.every(x => x.status === 'past')) h += `<div class="card muted">${S.day === 'all' ? 'This trip has already happened.' : 'This day is already past.'}</div>`;
+  else if (items.length && items.every(x => x.status === 'later')) h += `<div class="card muted">More than ${WX_DAYS} days away - forecasts start ${fromD(Math.min(...items.map(x => x.t)) - WX_DAYS * 86400e3)}.</div>`;
+  let day = null;
+  items.forEach(x => {
+    const s = x.s;
+    if (s.day !== day) { day = s.day; const d = it.days.find(z => z.day === day); h += `<div class="dayhead"><div class="t">Day ${day}${d && d.date ? ' · ' + esc(d.date) : ''}</div></div>`; }
+    const where = [s.city, s.state].filter(Boolean).join(', ');
+    const top = `<div class="top"><span class="nm">${esc(s.name)}</span><span class="tm">${esc(s.arrive || s.leave || '')}</span></div>${where ? `<div class="tiny muted">${esc(where)}</div>` : ''}`;
+    if (x.status !== 'ok' || !x.wx) {
+      h += `<div class="wxc dim">${top}<div class="tiny" style="margin-top:3px">${x.status === 'past' ? 'Already past' : x.status === 'later' ? 'Forecast from ' + fromD(x.t - WX_DAYS * 86400e3) : 'No forecast for this spot'}</div></div>`;
+      return;
+    }
+    const w = x.wx;
+    h += `<div class="wxc${x.alerts.length || x.haz.length ? ' haz' : ''}">${top}
+      <div class="now"><span class="sym">${w.sym}</span><span class="tp">${deg(w.temperature_2m)}</span><span class="cond">${esc(w.text)}<br><span class="muted">feels ${deg(w.apparent_temperature)}</span></span></div>
+      <div class="nums"><span>Precip <b>${w.precipitation_probability ?? '–'}%</b></span><span>Snow <b>${inch(w.snowfall)}</b>/hr</span><span>Wind <b>${Math.round(w.wind_speed_10m || 0)}</b> / gusts <b>${Math.round(w.wind_gusts_10m || 0)}</b> mph</span></div>
+      ${x.haz.map(z => `<span class="hz">${HZ[z]}</span>`).join('')}
+      ${x.alerts.map(a => `<details class="wxal"><summary>⚠ ${esc(a.event)}${a.onset || a.ends ? ` <span style="font-weight:400">· ${when(a.onset)}${a.ends ? ' – ' + when(a.ends) : ''}</span>` : ''}</summary><div>${a.headline ? '<b>' + esc(a.headline) + '</b>\n\n' : ''}${esc(a.description || '')}${a.instruction ? '\n\n' + esc(a.instruction) : ''}</div></details>`).join('')}
+      ${s.next_iso ? `<div class="ov">Overnight low <b>${deg(x.low)}</b>${x.snow >= 0.1 ? ` · ${inch(x.snow)} snow overnight` : ''}${x.mor ? ` · leaving ${esc((s.leave || '').replace('next ', ''))}: ${x.mor.sym} ${esc(x.mor.text)}, ${deg(x.mor.temperature_2m)}${x.mor.precipitation_probability ? ', ' + x.mor.precipitation_probability + '% precip' : ''}` : ''}</div>` : ''}
+    </div>`;
+  });
+  h += `<div class="status">Each stop at the time you'll be there (its local time). Forecasts: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0) · Alerts: National Weather Service</div>`;
+  box.innerHTML = h;
+  const rb = document.getElementById('wxRef'); if (rb) rb.onclick = () => { box.querySelector('.wxbar span').textContent = 'Refreshing…'; renderWx(it, true); };
 }
 
 // ------------------------------------------------------------------ map (OpenStreetMap)
