@@ -58,6 +58,7 @@ Back on the phone, tap ⟳.
   closed by default - tap it to see times or fix one with **Edit**.
 - No signal? Check-ins are kept on the phone and sent when it's back online.
 - **Weather** (next to List and Map): each stop at the time you'll be there, for stops in the next 7 days - temperature, precipitation, snow, wind, plus National Weather Service warnings. The phone gets it straight from Open-Meteo and weather.gov; the last forecast stays on the phone for dead zones.
+- **⛽ Log fuel** (on each fuel stop, or ··· › Log fuel at this stop anywhere else): gallons pumped, trip-meter miles since the last fill-up, price, and whether you filled to full. Reset the trip meter at each fill. The phone shows measured MPG right away; Travel Planner on the computer re-plans the rest of the trip from it the next time it syncs (it has to be running), and the phone picks that up on refresh. Leave miles blank and the planned miles are used - less precise.
 - **Navigate in Maps** opens Apple Maps with driving directions. The **Map** tab shows the day's route and pins
   (✓ = done); **Where am I** shows your position.
 - On the computer, the **Actual** tab shows planned vs actual for every stop, and the Overview gets an Actual column.

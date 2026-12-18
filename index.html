@@ -374,6 +374,63 @@ function liveRecs(p) {
   Object.entries(p.records || {}).forEach(([k, r]) => { if (!r.cleared && (r.at || '') >= (p.reset_at || '') && (r.arrived || r.left || r.skipped)) out[k] = r; });
   return out;
 }
+function fuelRecs(p) {                        // {stop key: {gal, miles, full, price}} - what was pumped
+  const out = {};
+  Object.entries(p.records || {}).forEach(([k, r]) => { if (r.fuel && r.fuel.gal && (r.at || '') >= (p.reset_at || '')) out[k] = r.fuel; });
+  return out;
+}
+// Fuel economy the standard way: miles between two fills to full / gallons pumped in between
+// (partial fills count toward the next full one). Same rules as Travel Planner on the computer.
+function mpgStats(it, fuel) {
+  let open = !!(it.trip && it.trip.start_full !== false), accMi = 0, accGal = 0, since = 0, totMi = 0, totGal = 0;
+  const rows = {};
+  it.stops.forEach(s => {
+    since += s.leg_mi != null ? s.leg_mi : (parseFloat(String(s.leg || '').replace(/,/g, '')) || 0);
+    const f = fuel[s.pkey]; if (!f) return;
+    const mi = f.miles != null && f.miles !== '' ? +f.miles : since;
+    if (open) { accMi += mi; accGal += +f.gal; }
+    const row = { mpg: null, est: f.miles == null || f.miles === '' };
+    if (f.full !== false) {
+      if (open && accGal > 0) { row.mpg = accMi / accGal; totMi += accMi; totGal += accGal; }
+      open = true; accMi = accGal = 0;
+    }
+    since = 0; rows[s.pkey] = row;
+  });
+  return { rows, mpg: totGal ? totMi / totGal : null, miles: totMi, gal: totGal };
+}
+function fuelHtml(s, f, st) {
+  if (!s.pkey) return '';
+  if (!f) return s.type === 'Fuel' ? `<div class="ck"><button class="cb alt" data-fuel="${esc(s.pkey)}">⛽ Log fuel</button></div>` : '';
+  const r = st.rows[s.pkey] || {};
+  return `<div class="ck"><span class="done">⛽ <b>${(+f.gal).toFixed(1)} gal</b>${f.miles ? ` · ${Math.round(f.miles)} mi` : ''}${f.price ? ` · $${(+f.price).toFixed(2)}` : ''} · ${f.full !== false ? 'full' : 'partial'}${r.mpg ? ` · <b>${r.mpg.toFixed(1)} mpg</b>` : ''}</span>
+    <button class="ed" data-fuel="${esc(s.pkey)}">Edit</button></div>`;
+}
+function fuelSheet(s) {
+  const p = prog(S.uid), f = (p.records[s.pkey] || {}).fuel || {};
+  const box = document.createElement('div');
+  box.className = 'sheet';
+  const partialPlan = s.partial_gal != null;
+  box.innerHTML = `<div><h3>⛽ ${esc(s.name)}</h3><div class="tiny muted">${s.refuel ? `Planned: ${esc(s.refuel)} gal${partialPlan ? ' (partial)' : ''}. ` : ''}Reset the trip meter after you fill up.</div>
+    <label>Gallons pumped</label><input id="fG" inputmode="decimal" value="${f.gal || ''}" placeholder="0.0">
+    <label>Trip miles since the last fill-up</label><input id="fM" inputmode="decimal" value="${f.miles != null ? f.miles : ''}" placeholder="From the trip meter">
+    <label>Price per gallon (optional)</label><input id="fP" inputmode="decimal" value="${f.price != null ? f.price : ''}" placeholder="${s.fuel_price ? (+s.fuel_price).toFixed(2) : '0.00'}">
+    <label style="display:flex;align-items:center;gap:8px;color:var(--ink);font-size:15px;margin-top:14px"><input type="checkbox" id="fF" style="width:20px;height:20px"${(f.full !== undefined ? f.full : !partialPlan) ? ' checked' : ''}> Filled to full</label>
+    <div class="foot">${f.gal ? '<button class="btn" id="fClr">Clear</button>' : ''}<span class="sp"></span><button class="btn" id="fCancel">Cancel</button><button class="btn primary" id="fSave">Save</button></div></div>`;
+  document.body.appendChild(box);
+  const q = id => box.querySelector('#' + id), close = () => box.remove();
+  setTimeout(() => q('fG').focus(), 50);
+  box.onclick = e => { if (e.target === box) close(); };
+  q('fCancel').onclick = close;
+  if (q('fClr')) q('fClr').onclick = () => { close(); setRec(s, { fuel: null }); };
+  q('fSave').onclick = () => {
+    const n = id => { const v = q(id).value.replace(/[$,]/g, '').trim(); return v === '' ? null : +v; };
+    const gal = n('fG'), mi = n('fM'), pr = n('fP');
+    if (!gal || gal <= 0 || isNaN(gal)) { q('fG').focus(); return; }
+    if ((mi != null && (isNaN(mi) || mi < 0)) || (pr != null && (isNaN(pr) || pr < 0))) { alert('Miles and price must be numbers.'); return; }
+    close();
+    setRec(s, { fuel: { gal, miles: mi, price: pr, full: q('fF').checked } });
+  };
+}
 function mergeProg(p, doc) {                // newest change of each stop wins; a reset from the computer wins over older taps
   if (!doc || doc.format !== PROG_FORMAT) return p;
   if ((doc.reset_at || '') > (p.reset_at || '')) p.reset_at = doc.reset_at;
@@ -431,6 +488,7 @@ function setRec(s, change) {
     day: s.day, name: s.name, plan_arrive: s.arrive_iso || '', plan_leave: s.leave_iso || s.next_iso || '',
     at: nowISO(), by: store.get('device', '') || 'phone' });
   if (r.cleared) { delete r.arrived; delete r.left; delete r.skipped; }
+  if (r.fuel === null) delete r.fuel;
   p.records[s.pkey] = r; p.pending = true;
   saveProg(S.uid, p);
   render(); schedulePush();
@@ -519,6 +577,7 @@ function editSheet(s) {
   box.innerHTML = `<div><h3>${esc(s.name)}</h3><div class="tiny muted">Planned ${esc(s.arrive || '')}${s.arrive && s.leave && s.leave !== s.arrive ? ' – ' : ''}${s.leave && s.leave !== s.arrive ? esc(s.leave) : ''}. Times are ${esc(s.arrive ? (s.arrive.split(' ')[2] || 'local') : 'local')} time.</div>
     ${showA ? `<label>${k === 'pass' ? 'Passed at' : 'Arrived at'}</label><div class="trow"><input type="time" id="eA" value="${r.arrived ? hhmmAt(r.arrived, off) : ''}"><button class="btn" id="eAn">Now</button></div>` : ''}
     ${showL && k !== 'pass' ? `<label>${lvLabel}</label><div class="trow"><input type="time" id="eL" value="${r.left ? hhmmAt(r.left, off) : ''}"><button class="btn" id="eLn">Now</button></div>` : ''}
+    ${s.type !== 'Fuel' ? '<button class="btn" id="eFuel" style="margin-top:12px;width:100%">⛽ Log fuel at this stop</button>' : ''}
     <div class="foot"><button class="btn" id="eSkip">${r.skipped ? 'Not Skipped' : 'Skipped'}</button><button class="btn" id="eClr">Clear</button>
       <span class="sp"></span><button class="btn" id="eCancel">Cancel</button><button class="btn primary" id="eSave">Save</button></div></div>`;
   document.body.appendChild(box);
@@ -528,6 +587,7 @@ function editSheet(s) {
   if (q('eLn')) q('eLn').onclick = () => { q('eL').value = nowHM(); };
   box.onclick = e => { if (e.target === box) close(); };
   q('eCancel').onclick = close;
+  if (q('eFuel')) q('eFuel').onclick = () => { close(); fuelSheet(s); };
   q('eClr').onclick = () => { close(); setRec(s, { cleared: true }); };
   q('eSkip').onclick = () => { close(); setRec(s, r.skipped ? { skipped: false, cleared: !r.arrived && !r.left } : { skipped: true, cleared: false }); };
   q('eSave').onclick = () => {
@@ -563,6 +623,7 @@ function renderTrip() {
   }
   const canCk = (it.v || 1) >= 2 && !t.path.startsWith('file:');
   const recs = liveRecs(prog(S.uid));
+  const fuel = canCk ? fuelRecs(prog(S.uid)) : {}, mst = mpgStats(it, fuel);
   const tt = it.totals || {}, start = it.trip.start_date, td = todayISO();
   let h = S.error ? `<div class="err">${esc(S.error)}</div>` : '';
   h += `<div class="seg"><button data-mode="list" class="${S.mode !== 'map' && S.mode !== 'wx' ? 'on' : ''}">List</button><button data-mode="map" class="${S.mode === 'map' ? 'on' : ''}">Map</button><button data-mode="wx" class="${S.mode === 'wx' ? 'on' : ''}">Weather</button></div>`;
@@ -594,6 +655,11 @@ function renderTrip() {
   if ((it.warnings || []).length) {
     h += `<details class="warn"><summary>⚠ ${it.warnings.length} fuel &amp; schedule note${it.warnings.length === 1 ? '' : 's'}</summary><ul>${it.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>`;
   }
+  if (Object.keys(fuel).length) {
+    const plan = it.trip.planned_mpg || it.trip.plan_mpg;
+    h += `<div class="card small" style="margin-bottom:10px">⛽ ${mst.mpg ? `Measured <b style="font-size:17px">${mst.mpg.toFixed(1)} mpg</b>${plan ? ` · planned ${(+plan).toFixed(1)}` : ''} <span class="muted">(${Math.round(mst.miles)} mi on ${mst.gal.toFixed(1)} gal)</span>`
+      : 'Fuel logged - fuel economy shows after the next fill to full.'}<div class="tiny muted" style="margin-top:3px">The computer re-plans the rest of the trip from this the next time it syncs.</div></div>`;
+  }
   h += '<div id="pend" class="pend"></div>';
   const days = S.day === 'all' ? it.days : it.days.filter(d => String(d.day) === String(S.day));
   days.forEach(d => {
@@ -621,7 +687,10 @@ function renderTrip() {
           const t = r.skipped ? '<span class="muted">skipped</span>'
             : [r.arrived && k !== 'pass' && k !== 'start' ? `in ${clockAt(r.arrived, off)} ${dlt(mins(s.arrive_iso, r.arrived))}` : '',
                r.left ? `${k === 'pass' ? 'passed' : 'out'} ${clockAt(r.left, off)} ${dlt(mins(s.leave_iso || s.next_iso, r.left))}` : ''].filter(Boolean).join(' · ');
-          return `<div class="drow"><div><b>${esc(s.name)}</b><div class="tiny">${t}</div></div><button class="ed" data-ed="${esc(s.pkey)}">Edit</button></div>`;
+          const fu = fuel[s.pkey], fm = (mst.rows[s.pkey] || {}).mpg;
+          const ft = fu ? `<div class="tiny">⛽ ${(+fu.gal).toFixed(1)} gal${fu.miles ? ' · ' + Math.round(fu.miles) + ' mi' : ''} · ${fu.full !== false ? 'full' : 'partial'}${fm ? ' · <b>' + fm.toFixed(1) + ' mpg</b>' : ''}</div>` : '';
+          const fb = s.type === 'Fuel' || fu ? `<button class="ed" data-fuel="${esc(s.pkey)}">${fu ? '⛽ Edit' : '⛽ Log fuel'}</button>` : '';
+          return `<div class="drow"><div><b>${esc(s.name)}</b><div class="tiny">${t}</div>${ft}</div>${fb}<button class="ed" data-ed="${esc(s.pkey)}">Edit</button></div>`;
         }).join('') + '</details>';
     }
     const nextIdx = canCk ? dstops.findIndex(s => !recs[s.pkey] || (kindOf(s) === 'stop' && !recs[s.pkey].left && !recs[s.pkey].skipped)) : -1;
@@ -652,6 +721,7 @@ function renderTrip() {
         ${s.notes ? `<div class="notes">📝 ${esc(s.notes)}</div>` : ''}
         ${s.no_route ? '' : `<div class="acts"><a href="${mapLink(s)}" target="_blank" rel="noopener">Navigate in Maps</a></div>`}
         ${ckHtml(s, r, canCk && !!s.pkey)}
+        ${canCk ? fuelHtml(s, fuel[s.pkey], mst) : ''}
       </div>`;
     });
   });
@@ -661,6 +731,7 @@ function renderTrip() {
   const byKey = {}; it.stops.forEach(s => { byKey[s.pkey] = s; });
   document.querySelectorAll('[data-ck]').forEach(b => b.onclick = () => doCheck(byKey[b.dataset.k], b.dataset.ck));
   document.querySelectorAll('[data-ed]').forEach(b => b.onclick = e => { e.preventDefault(); editSheet(byKey[b.dataset.ed]); });
+  document.querySelectorAll('[data-fuel]').forEach(b => b.onclick = e => { e.preventDefault(); fuelSheet(byKey[b.dataset.fuel]); });
   document.querySelectorAll('details[data-done-day]').forEach(x => x.addEventListener('toggle', () => { x.open ? S.openDone.add(x.dataset.doneDay) : S.openDone.delete(x.dataset.doneDay); }));
   renderPending();
 }
