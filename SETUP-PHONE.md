@@ -58,7 +58,13 @@ Back on the phone, tap ⟳.
   closed by default - tap it to see times or fix one with **Edit**.
 - No signal? Check-ins are kept on the phone and sent when it's back online.
 - **Weather** (next to List and Map): each stop at the time you'll be there, for stops in the next 7 days - temperature, precipitation, snow, wind, plus National Weather Service warnings. The phone gets it straight from Open-Meteo and weather.gov; the last forecast stays on the phone for dead zones.
-- **⛽ Log fuel** (on each fuel stop, or ··· › Log fuel at this stop anywhere else): gallons pumped, trip-meter miles since the last fill-up, price, and whether you filled to full. Reset the trip meter at each fill. The phone shows measured MPG right away; Travel Planner on the computer re-plans the rest of the trip from it the next time it syncs (it has to be running), and the phone picks that up on refresh. Leave miles blank and the planned miles are used - less precise.
+- **⛽ Log fuel** (on each fuel stop, or ··· › Log fuel at this stop anywhere else): gallons pumped, trip-meter miles since the last fill-up, price, and whether you filled to full. Reset the trip meter at each fill. The phone shows measured MPG and re-plans the rest of the trip right away (tank levels, fill-ups, automatic partials). Leave miles blank and the planned miles are used - less precise.
+- **Changing the plan on the phone** (needs the full trip on the phone: tap ⟳ once with signal after updating):
+  - **Fuel price**: *Edit* next to the price on any fuel stop.
+  - **⛽ Fuel plan** (top of the trip): automatic partial fill-ups on/off, how full to arrive at the cheaper stop, minimum saving, reserve.
+  - **Edit / add / remove a stop**: ⋯ on the stop › *Edit stop*, *+ Add stop after* (search for a place or use where you are now; road miles are worked out), or *Remove*.
+  - The phone re-plans at once using the same math as Travel Planner. With signal the change is saved into the trip file in Dropbox, and Travel Planner on each computer takes it in on its next sync - the same as a change from your other computer. With no signal, changes wait on the phone (*Undo all* throws them away).
+  - If a computer changed the trip in the meantime, the phone takes that version and applies its changes on top. If you changed the same trip on a computer that hasn't synced yet, that computer asks which version to keep.
 - **Navigate in Maps** opens Apple Maps with driving directions. The **Map** tab shows the day's route and pins
   (✓ = done); **Where am I** shows your position.
 - On the computer, the **Actual** tab shows planned vs actual for every stop, and the Overview gets an Actual column.

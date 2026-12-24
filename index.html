@@ -164,6 +164,13 @@
   .sheet label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
   .sheet .trow { display: flex; gap: 8px; } .sheet .trow input { flex: 1; } .sheet .trow button { flex: none; }
   .sheet .foot { display: flex; gap: 8px; margin-top: 16px; } .sheet .foot .sp { flex: 1; } .sheet .foot .btn { padding: 10px 12px; }
+  .sheet > div { max-height: 92vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  select, textarea { font: inherit; font-size: 16px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; width: 100%; background: var(--card); color: var(--ink); }
+  .planrow { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; } .planrow .btn { flex: 1; min-width: 30%; }
+  .pbtn { border: 1px solid var(--line); background: none; color: var(--sel); border-radius: 6px; padding: 1px 7px; font-size: 13px; margin-left: 4px; }
+  .autonote { font-size: 13px; color: var(--green); margin-top: 6px; }
+  .plbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+  .plbar .btn { padding: 7px 10px; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -178,6 +185,8 @@
 <input type="file" id="fileIn" accept=".json,application/json" style="display:none">
 
 <script src="leaflet/leaflet.js"></script>
+<script src="engine.js"></script>
+<script src="plan.js"></script>
 <script>
 'use strict';
 /* Trip Viewer - phone companion for Trip Planner.
@@ -277,9 +286,10 @@ async function refresh() {
     const old = cachedTrips(), next = {};
     for (const f of files) {
       const hit = Object.values(old).find(t => t.path === f.path_lower && t.rev === f.rev);
-      if (hit) { next[hit.uid] = Object.assign(hit, { display: f.path_display }); continue; }
+      if (hit && (TVPlan.docOf(hit.uid) || !/\.tp2\.json$/i.test(f.name))) { next[hit.uid] = Object.assign(hit, { display: f.path_display }); continue; }
       const doc = await dbxDownload(f.path_lower);
       if (!['trip-planner-sync', 'travel-planner-2'].includes(doc.format) || !doc.uid) continue;
+      TVPlan.setBase(doc.uid, doc, f.rev, f.path_display);          // the full trip, so the plan can be changed here
       next[doc.uid] = { uid: doc.uid, path: f.path_lower, display: f.path_display, rev: f.rev, name: doc.name, saved_at: doc.saved_at, saved_by: doc.saved_by, itinerary: doc.itinerary || null };
     }
     store.set('trips', next);
@@ -473,6 +483,7 @@ async function pushAll(quiet) {
   pushing = true;
   try {
     for (const uid of Object.keys(cachedTrips())) if (prog(uid).pending) await pushProg(uid);
+    await TVPlan.pushAllPlans();
   } catch (e) { if (!quiet || /permission|sign-in/.test(e.message)) S.error = e.message; }
   pushing = false;
   if (S.screen === 'trip') renderPending();
@@ -554,7 +565,7 @@ function dayPace(stops, recs, night) {
 function ckHtml(s, r, canCk) {
   if (!canCk || s.no_route && !s.pkey) return '';
   const off = offsetOf(s), k = kindOf(s);
-  if (r && r.skipped) return `<div class="ck"><span class="done muted">Skipped</span><button class="ed" data-ed="${esc(s.pkey)}">Edit</button></div>`;
+  if (r && r.skipped) return `<div class="ck"><span class="done muted">Skipped</span><button class="cb alt" data-ck="unskip" data-k="${esc(s.pkey)}">Undo skip</button></div>`;
   const parts = [];
   if (r && r.arrived && k !== 'pass') parts.push(`Arrived <b>${clockAt(r.arrived, off)}</b> ${dlt(mins(s.arrive_iso, r.arrived))}`);
   if (r && r.left) parts.push(`${k === 'pass' ? 'Passed' : 'Left'} <b>${clockAt(r.left, off)}</b> ${dlt(mins(s.leave_iso || s.next_iso, r.left))}`);
@@ -566,7 +577,10 @@ function ckHtml(s, r, canCk) {
   else if (k === 'stop' && !(r && r.left)) btn = `<button class="cb" data-ck="left" data-k="${esc(s.pkey)}">Leaving now</button>`;
   else if (k === 'night' && !(r && r.arrived)) btn = `<button class="cb" data-ck="arrived" data-k="${esc(s.pkey)}">Arrived</button>`;
   else if (k === 'night' && !(r && r.left)) btn = `<button class="cb alt" data-ck="left" data-k="${esc(s.pkey)}">Leaving (next morning)</button>`;
-  return `<div class="ck">${btn}${parts.length ? `<span class="done">${parts.join(' · ')}</span>` : ''}<button class="ed" data-ed="${esc(s.pkey)}">${r ? 'Edit' : '⋯'}</button></div>`;
+  // a stop you haven't reached yet can be skipped in one tap (start and end of the trip can't)
+  const skip = !(r && (r.arrived || r.left)) && k !== 'start' && k !== 'end'
+    ? `<button class="cb alt" data-ck="skip" data-k="${esc(s.pkey)}">Skip</button>` : '';
+  return `<div class="ck">${btn}${skip}${parts.length ? `<span class="done">${parts.join(' · ')}</span>` : ''}<button class="ed" data-ed="${esc(s.pkey)}">${r ? 'Edit' : '⋯'}</button></div>`;
 }
 function editSheet(s) {
   const p = prog(S.uid), r = p.records[s.pkey] || {}, off = offsetOf(s), k = kindOf(s);
@@ -578,6 +592,7 @@ function editSheet(s) {
     ${showA ? `<label>${k === 'pass' ? 'Passed at' : 'Arrived at'}</label><div class="trow"><input type="time" id="eA" value="${r.arrived ? hhmmAt(r.arrived, off) : ''}"><button class="btn" id="eAn">Now</button></div>` : ''}
     ${showL && k !== 'pass' ? `<label>${lvLabel}</label><div class="trow"><input type="time" id="eL" value="${r.left ? hhmmAt(r.left, off) : ''}"><button class="btn" id="eLn">Now</button></div>` : ''}
     ${s.type !== 'Fuel' ? '<button class="btn" id="eFuel" style="margin-top:12px;width:100%">⛽ Log fuel at this stop</button>' : ''}
+    ${TVPlan.docOf(S.uid) ? `<div class="planrow"><button class="btn" id="pEdit">✎ Edit stop</button><button class="btn" id="pAdd">+ Add stop after</button>${s.first ? '' : '<button class="btn" id="pDel" style="color:var(--red)">Remove</button>'}</div>` : ''}
     <div class="foot"><button class="btn" id="eSkip">${r.skipped ? 'Not Skipped' : 'Skipped'}</button><button class="btn" id="eClr">Clear</button>
       <span class="sp"></span><button class="btn" id="eCancel">Cancel</button><button class="btn primary" id="eSave">Save</button></div></div>`;
   document.body.appendChild(box);
@@ -588,6 +603,10 @@ function editSheet(s) {
   box.onclick = e => { if (e.target === box) close(); };
   q('eCancel').onclick = close;
   if (q('eFuel')) q('eFuel').onclick = () => { close(); fuelSheet(s); };
+  const tr = cachedTrips()[S.uid];
+  if (q('pEdit')) q('pEdit').onclick = () => { close(); TVPlan.stopSheet(tr, s, false); };
+  if (q('pAdd')) q('pAdd').onclick = () => { close(); TVPlan.stopSheet(tr, s, true); };
+  if (q('pDel')) q('pDel').onclick = () => { close(); TVPlan.removeStop(tr, s); };
   q('eClr').onclick = () => { close(); setRec(s, { cleared: true }); };
   q('eSkip').onclick = () => { close(); setRec(s, r.skipped ? { skipped: false, cleared: !r.arrived && !r.left } : { skipped: true, cleared: false }); };
   q('eSave').onclick = () => {
@@ -602,13 +621,18 @@ function editSheet(s) {
 }
 function doCheck(s, what) {
   const t = nowISO();
+  if (what === 'skip') return setRec(s, { skipped: true, cleared: false });
+  if (what === 'unskip') { const r = prog(S.uid).records[s.pkey] || {}; return setRec(s, { skipped: false, cleared: !r.arrived && !r.left }); }
   if (what === 'pass') setRec(s, { arrived: t, left: t, skipped: false, cleared: false });
   else setRec(s, { [what]: t, skipped: false, cleared: false });
 }
 function renderPending() {
   const el = document.getElementById('pend'); if (!el) return;
-  const p = prog(S.uid);
-  el.textContent = p.pending ? (navigator.onLine ? 'Sending check-ins to Dropbox…' : 'No signal - check-ins are saved on this phone and sent when you’re back online.') : '';
+  const p = prog(S.uid), ed = TVPlan.editsOf(S.uid), n = ed.ops.length;
+  const what = [p.pending ? 'check-ins' : '', n ? `${n} plan change${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+  el.innerHTML = what ? esc(navigator.onLine ? `Saving ${what} to Dropbox…` : `No signal - ${what} are saved on this phone and sent when you’re back online.`)
+    + (n ? ' <button class="pbtn" id="plUndo">Undo all</button>' : '') : (ed.err ? `<span style="color:var(--amber)">${esc(ed.err)}</span>` : '');
+  const u = document.getElementById('plUndo'); if (u) u.onclick = () => TVPlan.discard(S.uid);
 }
 
 // ------------------------------------------------------------------ trip screen
@@ -616,7 +640,7 @@ function renderTrip() {
   const t = cachedTrips()[S.uid];
   if (!t) { S.screen = 'list'; return render(); }
   $('#title').textContent = t.name;
-  const it = t.itinerary;
+  const it = TVPlan.itinerary(t);
   if (!it) {
     $('#main').innerHTML = `<div class="card">This trip file was saved by an older Trip Planner. Open the trip on your computer once (any change saves it again), then tap ⟳.</div>`;
     return;
@@ -652,13 +676,14 @@ function renderTrip() {
     <div class="kpi"><div class="l">Fuel</div><div class="v">${esc(tt.fuel || '$0')}</div></div>
     <div class="kpi"><div class="l">Lodging</div><div class="v">${esc(tt.lodging || '$0')}</div></div></div>`;
   if (!canCk && (it.v || 1) < 2 && !t.path.startsWith('file:')) h += `<div class="card small muted">Check-ins (Arrived / Left) appear once Travel Planner 2.0 on your computer is updated and has synced this trip.</div>`;
+  if (canCk && TVPlan.docOf(t.uid)) h += `<div class="plbar"><button class="btn" id="plFuel">⛽ Fuel plan${it.trip.auto_partial ? ' · auto partials on' : ''}</button></div>`;
   if ((it.warnings || []).length) {
     h += `<details class="warn"><summary>⚠ ${it.warnings.length} fuel &amp; schedule note${it.warnings.length === 1 ? '' : 's'}</summary><ul>${it.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>`;
   }
   if (Object.keys(fuel).length) {
     const plan = it.trip.planned_mpg || it.trip.plan_mpg;
     h += `<div class="card small" style="margin-bottom:10px">⛽ ${mst.mpg ? `Measured <b style="font-size:17px">${mst.mpg.toFixed(1)} mpg</b>${plan ? ` · planned ${(+plan).toFixed(1)}` : ''} <span class="muted">(${Math.round(mst.miles)} mi on ${mst.gal.toFixed(1)} gal)</span>`
-      : 'Fuel logged - fuel economy shows after the next fill to full.'}<div class="tiny muted" style="margin-top:3px">The computer re-plans the rest of the trip from this the next time it syncs.</div></div>`;
+      : 'Fuel logged - fuel economy shows after the next fill to full.'}<div class="tiny muted" style="margin-top:3px">${it.by_phone ? (it.trip.fuel_log_applied ? 'The rest of the trip is re-planned with it.' : 'The rest of the trip is re-planned once there’s a fill to full.') : 'The computer re-plans the rest of the trip from this the next time it syncs.'}</div></div>`;
   }
   h += '<div id="pend" class="pend"></div>';
   const days = S.day === 'all' ? it.days : it.days.filter(d => String(d.day) === String(S.day));
@@ -715,8 +740,10 @@ function renderTrip() {
           <div><span>Stay</span><b>${s.stay_txt ? esc(s.stay_txt) + ' min' : '–'}</b></div>
           <div><span>Tank on arrival</span><b>${esc(s.tank || '–')}</b></div>
           <div><span>Cost</span><b>${esc(s.cost_txt || '–')}</b></div>
-          ${s.refuel ? `<div><span>${s.partial_gal != null ? 'Partial fill' : 'Fill up'}</span><b>${esc(s.refuel)} gal</b></div>` : ''}
+          ${s.refuel ? `<div><span>${s.fuel_logged ? 'Pumped' : s.partial_gal != null ? 'Partial fill' : s.auto ? 'Partial (auto)' : 'Fill up'}</span><b>${esc(s.refuel)} gal</b></div>` : ''}
+          ${s.type === 'Fuel' && canCk ? `<div><span>Price</span><b>${s.fuel_price != null ? '$' + (+s.fuel_price).toFixed(s.fuel_price * 100 % 1 ? 3 : 2) : '<span style="color:var(--amber)">none</span>'}${TVPlan.docOf(t.uid) ? `<button class="pbtn" data-price="${esc(s.pkey)}">Edit</button>` : ''}</b></div>` : ''}
         </div>
+        ${s.auto && !s.fuel_logged ? `<div class="autonote">Buys just enough to reach ${esc(s.auto.to)} (cheaper) - saves about $${s.auto.save.toFixed(2)}</div>` : ''}
         ${items ? `<div class="notes muted">${items}</div>` : ''}
         ${s.notes ? `<div class="notes">📝 ${esc(s.notes)}</div>` : ''}
         ${s.no_route ? '' : `<div class="acts"><a href="${mapLink(s)}" target="_blank" rel="noopener">Navigate in Maps</a></div>`}
@@ -725,13 +752,15 @@ function renderTrip() {
       </div>`;
     });
   });
-  h += `<div class="status">Plan saved ${esc(when(t.saved_at))}${t.saved_by ? ' on ' + esc(t.saved_by) : ''} · edit the plan on your computer</div>`;
+  h += `<div class="status">Plan saved ${esc(when(t.saved_at))}${t.saved_by ? ' on ' + esc(t.saved_by) : ''}${canCk && TVPlan.docOf(t.uid) ? ' · tap ⋯ on a stop to change, add or remove stops' : ' · edit the plan on your computer'}</div>`;
   $('#main').innerHTML = h;
   bindTripBar();
   const byKey = {}; it.stops.forEach(s => { byKey[s.pkey] = s; });
   document.querySelectorAll('[data-ck]').forEach(b => b.onclick = () => doCheck(byKey[b.dataset.k], b.dataset.ck));
   document.querySelectorAll('[data-ed]').forEach(b => b.onclick = e => { e.preventDefault(); editSheet(byKey[b.dataset.ed]); });
   document.querySelectorAll('[data-fuel]').forEach(b => b.onclick = e => { e.preventDefault(); fuelSheet(byKey[b.dataset.fuel]); });
+  document.querySelectorAll('[data-price]').forEach(b => b.onclick = e => { e.preventDefault(); TVPlan.priceSheet(t, byKey[b.dataset.price]); });
+  if ($('#plFuel')) $('#plFuel').onclick = () => TVPlan.fuelPlanSheet(t);
   document.querySelectorAll('details[data-done-day]').forEach(x => x.addEventListener('toggle', () => { x.open ? S.openDone.add(x.dataset.doneDay) : S.openDone.delete(x.dataset.doneDay); }));
   renderPending();
 }
